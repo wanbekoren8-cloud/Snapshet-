@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshet</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0b7a75">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#111a20;--line:#e2e8eb;--a:#0b7a75}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f161b;--ink:#eef3f5;--line:#24313a;--a:#4cc9bf}}
+body{margin:0 auto;max-width:30rem;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;padding-bottom:80px}
+h1{color:var(--a);margin:0;padding:12px 14px;font:700 1.6rem Georgia,serif}
+input,button,label{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+button,label{cursor:pointer}.p{padding:8px 14px}
+form{display:flex;gap:8px;padding:8px 14px}form.col{flex-direction:column}form input{min-width:0;flex:1}
+img{display:block;width:100%}article{border-top:1px solid var(--line);padding-bottom:8px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-around;background:var(--bg);border-top:1px solid var(--line);padding:10px}
+</style></head><body>
+<h1>Snapshet</h1><div id="v">Loading…</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient('https://ekzlkutpmaurzsaormjm.supabase.co','sb_publishable_zKLYL2tIx3yC3fisQhqPTw_ebyYvr1y');
+const v=document.getElementById('v');let me,mine=false;
+const el=(t,x,c)=>{const n=document.createElement(t);if(x)n.textContent=x;if(c)n.className=c;return n};
+const input=(ph,type='text')=>{const i=el('input');i.placeholder=ph;i.type=type;i.setAttribute('aria-label',ph);return i};
+const btn=(t,f)=>{const b=el('button',t);b.type='button';b.onclick=f;return b};
+const ok=r=>{if(r.error){alert(r.error.message);throw r.error}return r.data};
+
+async function start(){
+ const {data:{session}}=await db.auth.getSession();
+ if(!session)return login();
+ me=session.user.id;
+ const p=ok(await db.from('profiles').select().eq('id',me));
+ p.length?feed():pickName();
+}
+function login(){
+ v.textContent='';const f=el('form','','col'),e=input('Email','email'),p=input('Password (6+ characters)','password');
+ f.append(e,p,el('button','Log in'),btn('Create account',async()=>{const d=ok(await db.auth.signUp({email:e.value,password:p.value}));d.session?start():alert('Check your email to confirm, then log in.')}));
+ f.onsubmit=async x=>{x.preventDefault();ok(await db.auth.signInWithPassword({email:e.value,password:p.value}));start()};
+ v.append(f);
+}
+function pickName(){
+ v.textContent='';const f=el('form','','col'),n=input('Username: a-z, 0-9, _ (3 to 20)');
+ f.append(n,el('button','Save username'));
+ f.onsubmit=async x=>{x.preventDefault();ok(await db.from('profiles').insert({id:me,username:n.value.trim().toLowerCase()}));feed()};
+ v.append(f);
+}
+async function feed(){
+ let q=db.from('posts').select('*,profiles!posts_user_id_fkey(username),likes(user_id),comments(body,created_at,profiles(username))').order('created_at',{ascending:false}).limit(30);
+ if(mine)q=q.eq('user_id',me);
+ const posts=ok(await q);
+ const urls=posts.length?ok(await db.storage.from('photos').createSignedUrls(posts.map(p=>p.path),3600)):[];
+ v.textContent='';
+ if(!posts.length)v.append(el('p','No photos yet. Tap Add photo.','p'));
+ posts.forEach((p,i)=>{
+  const a=el('article'),img=el('img');img.src=urls[i].signedUrl;img.alt=p.caption||'Photo';
+  const liked=p.likes.some(l=>l.user_id===me),bar=el('div','','p'),f=el('form'),c=input('Add a comment');
+  bar.append(btn((liked?'♥ ':'♡ ')+p.likes.length,async()=>{ok(liked?await db.from('likes').delete().match({post_id:p.id,user_id:me}):await db.from('likes').insert({post_id:p.id}));feed()}));
+  if(p.user_id===me)bar.append(btn('Delete',async()=>{if(!confirm('Delete this photo?'))return;ok(await db.storage.from('photos').remove([p.path]));ok(await db.from('posts').delete().eq('id',p.id));feed()}));
+  f.append(c,el('button','Send'));
+  f.onsubmit=async x=>{x.preventDefault();if(c.value.trim()){ok(await db.from('comments').insert({post_id:p.id,body:c.value.trim()}));feed()}};
+  a.append(el('p',p.profiles.username,'p'),img,bar,el('div',p.caption,'p'));
+  p.comments.sort((x,y)=>x.created_at.localeCompare(y.created_at)).forEach(m=>a.append(el('div',m.profiles.username+': '+m.body,'p')));
+  a.append(f);v.append(a);
+ });
+ const nav=el('nav'),lab=el('label','Add photo'),file=el('input');file.type='file';file.accept='image/*';file.hidden=true;file.onchange=()=>upload(file.files[0]);lab.append(file);
+ nav.append(btn('Home',()=>{mine=false;feed()}),lab,btn('My photos',()=>{mine=true;feed()}),btn('Log out',async()=>{await db.auth.signOut();login()}));
+ v.append(nav);
+}
+async function upload(file){
+ if(!file)return;
+ const caption=(prompt('Caption')||'').slice(0,500),bmp=await createImageBitmap(file),s=Math.min(1,1080/Math.max(bmp.width,bmp.height));
+ const c=document.createElement('canvas');c.width=bmp.width*s;c.height=bmp.height*s;c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+ const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.8)),path=me+'/'+Date.now()+'.jpg';
+ ok(await db.storage.from('photos').upload(path,blob,{contentType:'image/jpeg'}));
+ ok(await db.from('posts').insert({path,caption}));
+ mine=false;feed();
+}
+start();
+</script></body></html>
